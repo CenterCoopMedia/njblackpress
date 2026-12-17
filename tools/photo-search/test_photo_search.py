@@ -5,12 +5,14 @@ Run: python3 tools/photo-search/test_photo_search.py
 
 Every repository file here is a SYNTHETIC FIXTURE written into a temporary
 folder. The names, citations and example.test URLs are invented test data, not
-archive records, and the crop files are empty placeholders, not scans.
+archive records, and the crop files hold a short placeholder byte string,
+not scans.
 """
 
 import contextlib
 import copy
 import csv
+import hashlib
 import io
 import json
 import sys
@@ -94,7 +96,11 @@ def write_repo(root, data):
         if "g-missing-file" not in c["webPath"]:
             crop = root / "docs" / c["webPath"]
             crop.parent.mkdir(parents=True, exist_ok=True)
-            crop.write_bytes(b"")
+            crop.write_bytes(crop_bytes(c["webPath"]))
+
+
+def crop_bytes(web_path, version=1):
+    return f"fixture crop placeholder {web_path} v{version}".encode("utf-8")
 
 
 def run(*argv):
@@ -157,6 +163,8 @@ class SeedTest(Base):
             self.assertNotEqual(item["image"], item["sourcePath"])
             self.assertTrue(item["citation"])
             self.assertNotIn("photoBounds", item)
+            crop = (self.repo / item["image"]).read_bytes()
+            self.assertEqual(item["imageSha256"], hashlib.sha256(crop).hexdigest())
         self.assertEqual(ps.manifest_errors(self.manifest()), [])
 
     def test_output_is_deterministic_and_keeps_unicode(self):
@@ -189,6 +197,9 @@ class ValidationTest(Base):
             (lambda i: i.update(image="docs\\images\\evidence\\x.jpg"), "image: must be a relative path"),
             (lambda i: i.update(image="data/research/fixture/a-page.jpg"), "image: must be under docs/images/evidence/"),
             (lambda i: i.update(sourcePath="../a.jpg"), "sourcePath: must not contain"),
+            (lambda i: i.pop("imageSha256"), "missing fields: imageSha256"),
+            (lambda i: i.update(imageSha256="AB" * 32), "imageSha256: must be 64 lowercase"),
+            (lambda i: i.update(imageSha256="ab" * 31), "imageSha256: must be 64 lowercase"),
             (lambda i: i.update(sourceUrl="javascript:alert(1)"), "sourceUrl: must be an http(s) URL"),
             (lambda i: i.update(publicationIds=[]), "publicationIds: must be"),
             (lambda i: i.update(publicationIds=[True]), "publicationIds: must be"),
@@ -320,6 +331,54 @@ class CurrentStateTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("b-crop: sourceUrl does not match", err)
 
+    def reviewed_manifest(self):
+        manifest = self.manifest()
+        item = next(i for i in manifest["items"] if i["id"] == "a-public")
+        item.update(review="confirmed_photo", photoBounds=[0, 0, 1, 0.5])
+        return self.save(manifest, "review.json")
+
+    def assert_review_rejected(self, path, expected):
+        code, _, err = run("validate", "--repo", self.repo, path)
+        self.assertEqual(code, 1)
+        self.assertIn(f"a-public: {expected}", err)
+        code, out, err = run("search", "--repo", self.repo, "--manifest", path,
+                             "--photos", "--limit", 0)
+        self.assertEqual(code, 0)
+        self.assertIn("0 match(es)", out)
+        self.assertIn("Skipped 1 item(s)", err)
+
+    def test_replaced_crop_bytes_with_same_dimensions_are_rejected(self):
+        review = self.reviewed_manifest()
+        crop = self.repo / "docs/images/evidence/a-public.jpg"
+        crop.write_bytes(crop_bytes("images/evidence/a-public.jpg", version=2))
+        # Path, dimensions and every clipping field are unchanged.
+        self.assertEqual(self.data["clippings"]["clippings"][0]["width"], 400)
+        self.assert_review_rejected(review, "crop file bytes changed (imageSha256)")
+
+    def test_changed_source_dimensions_are_rejected(self):
+        review = self.reviewed_manifest()
+        self.change_repo(lambda d: d["clippings"]["clippings"][0].update(width=800, height=600))
+        self.assert_review_rejected(review, "clipping index changed width, height")
+
+    def test_changed_source_caption_and_alt_are_rejected(self):
+        review = self.reviewed_manifest()
+        self.change_repo(lambda d: d["clippings"]["clippings"][0].update(
+            caption="New fixture caption.", alt="New fixture alt."))
+        self.assert_review_rejected(review, "clipping index changed caption, alt")
+
+    def test_unchanged_crop_bytes_keep_review_eligible(self):
+        review = self.reviewed_manifest()
+        # Rewrite every repository file and crop with identical content.
+        self.change_repo(lambda d: None)
+        code, out, _ = run("validate", "--repo", self.repo, review)
+        self.assertEqual(code, 0)
+        self.assertIn("1 confirmed_photo", out)
+        code, out, err = run("search", "--repo", self.repo, "--manifest", review,
+                             "--photos", "--limit", 0)
+        self.assertEqual(code, 0)
+        self.assertIn("1 match(es)", out)
+        self.assertEqual(err, "")
+
     def test_crop_removed_from_clipping_index_is_not_retained(self):
         self.change_repo(lambda d: d["clippings"]["clippings"].pop(0))
         code, _, err = run("validate", "--repo", self.repo, self.manifest_path)
@@ -381,11 +440,18 @@ class SearchTest(Base):
 
 class ExportTest(Base):
     def test_csv_round_trip_and_formula_safety(self):
-        manifest = self.manifest()
+        # Caption and alt must match the clipping index, so the formula text
+        # goes into the synthetic source repository before seeding.
+        data = copy.deepcopy(self.data)
+        source = next(c for c in data["clippings"]["clippings"] if "b-crop" in c["webPath"])
+        source.update(caption='\n =HYPERLINK("https://example.test/x")', alt="  +1 fixture")
+        write_repo(self.repo, data)
+        seeded = self.tmp / "formula-seed.json"
+        self.assertEqual(run("seed", "--repo", self.repo, "--out", seeded)[0], 0)
+        manifest = json.loads(seeded.read_text(encoding="utf-8"))
         item = next(i for i in manifest["items"] if i["id"] == "b-crop")
+        self.assertEqual(item["caption"], source["caption"])
         item.update(
-            caption='\n =HYPERLINK("https://example.test/x")',
-            alt="  +1 fixture",
             review="confirmed_photo",
             photoBounds=[0.25, 0, 0.75, 1],
             reviewNote="@fixture — café",
@@ -407,6 +473,7 @@ class ExportTest(Base):
         self.assertEqual(row["publicationIds"], "2")
         self.assertEqual(row["publicationNames"], "Fixture Café Weekly")
         self.assertEqual(row["sourceUrl"], "https://example.test/b-crop")
+        self.assertEqual(row["imageSha256"], item["imageSha256"])
         self.assertEqual(row["citation"], item["citation"])
         self.assertEqual(row["rightsCitation"], "Fixture Gazette, b-crop, p. 1.")
         self.assertEqual(row["rightsStatus"], "crop_first")

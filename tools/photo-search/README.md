@@ -92,6 +92,7 @@ Items are sorted by ID, so the same repository state produces the same bytes.
     {
       "id": "asbury-park-press_1893-07-22_p1_murrell-speaking",
       "image": "docs/images/evidence/asbury-park-press_1893-07-22_p1_murrell-speaking.jpg",
+      "imageSha256": "<64 lowercase hexadecimal characters>",
       "sourcePath": "data/research/newspapers-com/downloads/asbury-park-press_1893-07-22_p1_murrell-speaking.jpg",
       "sourceUrl": "https://www.newspapers.com/image/436760060/",
       "citation": "Asbury Park Press, 1893-07-22, p. 1.",
@@ -112,12 +113,13 @@ Items are sorted by ID, so the same repository state produces the same bytes.
 | --- | --- |
 | `id` | Crop file name without extension. Unique. Letters, digits, `.`, `_`, `-`. |
 | `image` | Safe relative path under `docs/images/evidence/`. |
+| `imageSha256` | SHA-256 of the crop file's bytes when it was seeded, as 64 lowercase hexadecimal characters. Do not edit it. |
 | `sourcePath` | Safe relative path under `data/research/`. Provenance only. |
 | `sourceUrl` | `http` or `https` URL of the source-catalog keeper whose `localFile` is `sourcePath`. |
 | `citation` | Non-empty text from the clipping index. |
-| `caption`, `alt` | Text from the clipping index. |
+| `caption`, `alt` | Text from the clipping index. Do not edit them; they must equal the current clipping. |
 | `publicationIds` | Non-empty list of unique positive integers. Each is public and linked to this clipping. |
-| `width`, `height` | Positive integers. `true` and `false` are refused. |
+| `width`, `height` | Positive integers from the clipping index. `true` and `false` are refused. |
 | `rightsStatus` | `publishable`, `publishable_with_credit` or `crop_first`. |
 | `rightsCitation` | Non-empty citation and credit text from the rights manifest entry for `sourcePath`. Its wording may differ from `citation`; use it for the credit. |
 | `review` | `unreviewed`, `confirmed_photo` or `not_photo`. |
@@ -130,10 +132,11 @@ JSON keys, `NaN` and `Infinity`, and keeps Unicode text as written.
 
 `validate` also compares each item with the current repository. An item fails
 when its crop has left the clipping index or lists a different `sourcePath`,
-its clipping citation changed, a publication ID is no longer public or no
-longer linked to this clipping, its `sourceUrl` differs from the current
-source-catalog keeper, its rights status or rights citation changed, or its
-crop file is missing.
+its clipping citation, caption, alt text, width or height changed, the crop
+file's SHA-256 differs from `imageSha256`, a publication ID is no longer
+public or no longer linked to this clipping, its `sourceUrl` differs from the
+current source-catalog keeper, its rights status or rights citation changed,
+or its crop file is missing.
 `search` and `export` skip such items and list them on standard error. A
 rights downgrade therefore never keeps an image in a result.
 
@@ -152,13 +155,20 @@ rights downgrade therefore never keeps an image in a result.
 
 Change only `review`, `photoBounds` and `reviewNote` by hand. Rights,
 citations and publication records change in their own source files and
-builders (see `CLAUDE.md`). After such a change, run `seed` to a new file
-and copy reviews across by `id`. The tool does not merge reviews yet.
+builders (see `CLAUDE.md`). After such a change, run `seed` to a new file.
+
+A review describes one exact crop. When a rebuild replaces the crop at the
+same path, even with the same dimensions, or changes its caption, alt text or
+size, `validate` fails and `search` and `export` skip the item, so old
+`photoBounds` never point at different content. Copy a review from an old
+manifest to a new seed by `id` only when `imageSha256`, `citation`, `caption`,
+`alt`, `width` and `height` are equal in both. Otherwise review the crop again.
+The tool does not merge reviews yet.
 
 ## CSV export
 
 The CSV has one row per selected item with these columns: `id`, `review`,
-`image`, `width`, `height`, `photoBounds`, `publicationIds`,
+`image`, `imageSha256`, `width`, `height`, `photoBounds`, `publicationIds`,
 `publicationNames`, `citation`, `caption`, `alt`, `sourceUrl`, `sourcePath`,
 `rightsStatus`, `rightsCitation`, `usage`, `reviewNote`.
 

@@ -14,6 +14,7 @@ compare images or rank by visual or semantic similarity. See README.md.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import re
@@ -47,9 +48,10 @@ REVIEW_STATES = ("unreviewed", "confirmed_photo", "not_photo")
 IMAGE_PREFIX = "docs/images/evidence/"
 SOURCE_PREFIX = "data/research/"
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 REQUIRED_ITEM_FIELDS = (
-    "id", "image", "sourcePath", "sourceUrl", "citation", "caption", "alt",
+    "id", "image", "imageSha256", "sourcePath", "sourceUrl", "citation", "caption", "alt",
     "publicationIds", "width", "height", "rightsStatus", "rightsCitation",
     "review",
 )
@@ -67,7 +69,7 @@ SEARCH_NOTICE = (
     "are not implemented."
 )
 CSV_COLUMNS = (
-    "id", "review", "image", "width", "height", "photoBounds",
+    "id", "review", "image", "imageSha256", "width", "height", "photoBounds",
     "publicationIds", "publicationNames", "citation", "caption", "alt",
     "sourceUrl", "sourcePath", "rightsStatus", "rightsCitation", "usage",
     "reviewNote",
@@ -126,6 +128,15 @@ def open_new(path):
     return open(path, "x", encoding="utf-8", newline="")
 
 
+def file_sha256(path):
+    """Hex SHA-256 of a file, read in blocks to keep memory low."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 # ---------------------------------------------------------------- repository
 
 def normalize_path(path):
@@ -167,8 +178,12 @@ class RepoState:
         elif normalize_path(current.get("sourcePath")) != item["sourcePath"]:
             reasons.append("clipping index lists a different sourcePath")
         else:
-            if current.get("citation") != item["citation"]:
-                reasons.append("citation changed in the clipping index")
+            # A review describes one crop: its text, size and bytes. Any change
+            # means the review may describe different content.
+            changed = [f for f in ("citation", "caption", "alt", "width", "height")
+                       if current.get(f) != item[f]]
+            if changed:
+                reasons.append(f"clipping index changed {', '.join(changed)}; re-seed")
             linked = set(current.get("publicationIds") or [])
             unlinked = [i for i in item["publicationIds"] if i not in linked]
             if unlinked:
@@ -188,8 +203,11 @@ class RepoState:
         hidden = [i for i in item["publicationIds"] if i not in self.public_names]
         if hidden:
             reasons.append(f"publication IDs not public: {hidden}")
-        if not (self.repo / item["image"]).is_file():
+        crop = self.repo / item["image"]
+        if not crop.is_file():
             reasons.append(f"crop file missing: {item['image']}")
+        elif file_sha256(crop) != item["imageSha256"]:
+            reasons.append("crop file bytes changed (imageSha256); re-seed")
         return reasons
 
 
@@ -264,6 +282,7 @@ def seed_manifest(state):
         item = {
             "id": item_id,
             "image": image,
+            "imageSha256": file_sha256(state.repo / image),
             "sourcePath": source_path,
             "sourceUrl": url,
             "citation": clipping.get("citation"),
@@ -352,6 +371,8 @@ def item_errors(item):
             problem = path_error(item[field], prefix)
             if problem:
                 errors.append(f"{field}: {problem}")
+    check("imageSha256", lambda v: isinstance(v, str) and SHA256_PATTERN.fullmatch(v),
+          "must be 64 lowercase hexadecimal characters")
     check("sourceUrl", is_http_url, "must be an http(s) URL")
     for field in ("citation", "rightsCitation"):
         check(field, lambda v: isinstance(v, str) and v.strip(),
@@ -516,6 +537,7 @@ def csv_row(item, state):
         "id": item["id"],
         "review": item["review"],
         "image": item["image"],
+        "imageSha256": item["imageSha256"],
         "width": item["width"],
         "height": item["height"],
         "photoBounds": json.dumps(bounds) if bounds is not None else "",
