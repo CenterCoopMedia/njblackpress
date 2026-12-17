@@ -1,0 +1,35 @@
+name: Photo search tool
+
+on:
+  pull_request:
+    paths:
+      - 'tools/photo-search/**'
+      - '.github/workflows/photo-search.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'tools/photo-search/**'
+      - '.github/workflows/photo-search.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: photo-search-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/photo-search
+      - name: Run photo search tests
+        run: |
+          python3 --version
+          python3 -m py_compile tools/photo-search/photo_search.py tools/photo-search/test_photo_search.py
+          python3 tools/photo-search/test_photo_search.py

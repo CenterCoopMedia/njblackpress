@@ -51,10 +51,14 @@ okf/                          Generated portable markdown wiki
 scripts/                      HTML and open knowledge format generators
 src/input.css                 Tailwind input stylesheet
 tailwind.config.js            Tailwind content paths and design tokens
+tools/photo-search/           Local photograph-discovery research tool
 ```
 
 Read [CODEBASE_OVERVIEW.md](CODEBASE_OVERVIEW.md) for the architecture and
 [data/DATA_DICTIONARY.md](data/DATA_DICTIONARY.md) for the data contracts.
+[tools/photo-search/README.md](tools/photo-search/README.md) describes a local
+metadata tool for finding photographs among the published clipping crops. It
+does not change the site.
 
 ## Local development
 

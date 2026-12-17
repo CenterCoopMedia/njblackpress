@@ -30,3 +30,6 @@ data/research/**/*.webp
 
 # Node
 node_modules/
+
+# Local photo-search manifests and exports
+tools/photo-search/local/
