@@ -5,9 +5,9 @@ archive's published clipping crops. It uses Python 3.9 or later and the
 standard library only. It reads repository data, writes files under
 `tools/photo-search/local/` (ignored by Git), and makes no network requests.
 
-The tool searches metadata only. It matches words in citations, captions, alt
-text, IDs, source URLs, review notes and publication names. It does not detect
-photographs, run a model, compare images or rank results by semantic or visual
+The tool searches metadata only. It matches words in clipping and rights
+citations, captions, alt text, IDs, source URLs, review notes and publication
+names. It does not detect photographs, run a model, compare images or rank results by semantic or visual
 similarity.
 
 ## Boundaries
@@ -101,6 +101,7 @@ Items are sorted by ID, so the same repository state produces the same bytes.
       "width": 546,
       "height": 982,
       "rightsStatus": "publishable",
+      "rightsCitation": "Asbury Park Press, 1893-07-22, p. 1.",
       "review": "unreviewed"
     }
   ]
@@ -112,12 +113,13 @@ Items are sorted by ID, so the same repository state produces the same bytes.
 | `id` | Crop file name without extension. Unique. Letters, digits, `.`, `_`, `-`. |
 | `image` | Safe relative path under `docs/images/evidence/`. |
 | `sourcePath` | Safe relative path under `data/research/`. Provenance only. |
-| `sourceUrl` | `http` or `https` URL from the source catalog. |
+| `sourceUrl` | `http` or `https` URL of the source-catalog keeper whose `localFile` is `sourcePath`. |
 | `citation` | Non-empty text from the clipping index. |
 | `caption`, `alt` | Text from the clipping index. |
-| `publicationIds` | Non-empty list of unique positive integers, all public. |
+| `publicationIds` | Non-empty list of unique positive integers. Each is public and linked to this clipping. |
 | `width`, `height` | Positive integers. `true` and `false` are refused. |
 | `rightsStatus` | `publishable`, `publishable_with_credit` or `crop_first`. |
+| `rightsCitation` | Non-empty citation and credit text from the rights manifest entry for `sourcePath`. Its wording may differ from `citation`; use it for the credit. |
 | `review` | `unreviewed`, `confirmed_photo` or `not_photo`. |
 | `photoBounds` | Optional. `[left, top, right, bottom]` as fractions of the crop, each from 0 to 1, with left < right and top < bottom. Allowed only with `confirmed_photo`. |
 | `reviewNote` | Optional text. |
@@ -127,8 +129,11 @@ letter, empty segment, `.` or `..`. The tool refuses unknown fields, repeated
 JSON keys, `NaN` and `Infinity`, and keeps Unicode text as written.
 
 `validate` also compares each item with the current repository. An item fails
-when its crop has left the clipping index, its rights status or citation
-changed, a publication ID is no longer public, or its crop file is missing.
+when its crop has left the clipping index or lists a different `sourcePath`,
+its clipping citation changed, a publication ID is no longer public or no
+longer linked to this clipping, its `sourceUrl` differs from the current
+source-catalog keeper, its rights status or rights citation changed, or its
+crop file is missing.
 `search` and `export` skip such items and list them on standard error. A
 rights downgrade therefore never keeps an image in a result.
 
@@ -155,15 +160,16 @@ and copy reviews across by `id`. The tool does not merge reviews yet.
 The CSV has one row per selected item with these columns: `id`, `review`,
 `image`, `width`, `height`, `photoBounds`, `publicationIds`,
 `publicationNames`, `citation`, `caption`, `alt`, `sourceUrl`, `sourcePath`,
-`rightsStatus`, `usage`, `reviewNote`.
+`rightsStatus`, `rightsCitation`, `usage`, `reviewNote`.
 
 - `publicationIds` and `publicationNames` join values with `;`.
 - `photoBounds` is a JSON array, or empty.
 - `usage` restates the rights status. A `crop_first` row says to use only the
-  published crop with its citation, because the full source page is not
-  cleared.
-- A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a
-  leading `'`, so a spreadsheet shows it as text and does not run it.
+  published crop with its `rightsCitation`, because the full source page is
+  not cleared.
+- A cell that starts with a tab, carriage return or line feed, or whose first
+  non-whitespace character is `=`, `+`, `-` or `@`, gets a leading `'`, so a
+  spreadsheet shows it as text and does not run it.
 
 The export is a list of local metadata. It is not a Press Cuttings index or
 deployment.

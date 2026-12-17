@@ -60,6 +60,9 @@ def fixture_data():
     for entry in rights:
         if "d-downgraded" in entry["path"]:
             entry["status"] = "metadata_only"
+        if "h-credit" in entry["path"]:
+            # The rights owner may word the credit differently from the clipping.
+            entry["citation"] = "Fixture Gazette, h-credit, p. 1. Credit: Fixture Library."
     keepers = []
     for c in clippings:
         name = Path(c["webPath"]).stem
@@ -129,6 +132,9 @@ class SeedTest(Base):
         self.assertEqual(items["b-crop"]["publicationIds"], [2])
         self.assertEqual(items["h-credit"]["publicationIds"], [1, 2])
         self.assertEqual(items["a-public"]["sourceUrl"], "https://example.test/a-public")
+        self.assertEqual(items["h-credit"]["citation"], "Fixture Gazette, h-credit, p. 1.")
+        self.assertEqual(items["h-credit"]["rightsCitation"],
+                         "Fixture Gazette, h-credit, p. 1. Credit: Fixture Library.")
 
     def test_reports_each_exclusion(self):
         expected = {
@@ -174,6 +180,8 @@ class ValidationTest(Base):
             (lambda i: i.update(width=1.5), "width: must be a positive integer"),
             (lambda i: i.pop("citation"), "missing fields: citation"),
             (lambda i: i.update(citation=" "), "citation: must be a non-empty string"),
+            (lambda i: i.pop("rightsCitation"), "missing fields: rightsCitation"),
+            (lambda i: i.update(rightsCitation=""), "rightsCitation: must be a non-empty string"),
             (lambda i: i.update(review="photo"), "review: must be one of"),
             (lambda i: i.update(rightsStatus="metadata_only"), "rightsStatus: must be one of"),
             (lambda i: i.update(image="docs/images/evidence/../x.jpg"), "image: must not contain"),
@@ -271,6 +279,47 @@ class CurrentStateTest(Base):
         self.assertNotIn("h-credit", out)
         self.assertIn("publication IDs not public: [2]", err)
 
+    def test_rights_citation_change_is_not_retained(self):
+        def recredit(data):
+            for entry in data["rights"]["files"]:
+                if "h-credit" in entry["path"]:
+                    entry["citation"] = "Fixture Gazette, h-credit. Credit: New Fixture Owner."
+        self.change_repo(recredit)
+        code, _, err = run("validate", "--repo", self.repo, self.manifest_path)
+        self.assertEqual(code, 1)
+        self.assertIn("h-credit: rights citation changed", err)
+
+    def test_local_edits_to_bindings_are_rejected(self):
+        cases = {
+            "a-public": (lambda i: i.update(publicationIds=[2]),
+                         "publication IDs not linked to this clipping: [2]"),
+            "b-crop": (lambda i: i.update(sourceUrl="https://example.test/other"),
+                       "sourceUrl does not match the current source-catalog keeper"),
+            "h-credit": (lambda i: i.update(rightsCitation="Fixture Gazette, h-credit, p. 1."),
+                         "rights citation changed"),
+        }
+        for item_id, (change, expected) in cases.items():
+            with self.subTest(item_id=item_id):
+                manifest = self.manifest()
+                change(next(i for i in manifest["items"] if i["id"] == item_id))
+                edited = self.save(manifest)
+                code, _, err = run("validate", "--repo", self.repo, edited)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{item_id}: {expected}", err)
+                csv_path = self.tmp / f"{item_id}.csv"
+                run("export", "--repo", self.repo, "--manifest", edited, "--out", csv_path)
+                self.assertNotIn(f"{item_id}.jpg", csv_path.read_text(encoding="utf-8"))
+
+    def test_changed_keeper_url_is_not_retained(self):
+        def move_url(data):
+            for keeper in data["catalog"]["publications"][0]["keepers"]:
+                if keeper["url"].endswith("/b-crop"):
+                    keeper["url"] = "https://example.test/b-crop-moved"
+        self.change_repo(move_url)
+        code, _, err = run("validate", "--repo", self.repo, self.manifest_path)
+        self.assertEqual(code, 1)
+        self.assertIn("b-crop: sourceUrl does not match", err)
+
     def test_crop_removed_from_clipping_index_is_not_retained(self):
         self.change_repo(lambda d: d["clippings"]["clippings"].pop(0))
         code, _, err = run("validate", "--repo", self.repo, self.manifest_path)
@@ -335,8 +384,8 @@ class ExportTest(Base):
         manifest = self.manifest()
         item = next(i for i in manifest["items"] if i["id"] == "b-crop")
         item.update(
-            caption='=HYPERLINK("https://example.test/x")',
-            alt="+1 fixture",
+            caption='\n =HYPERLINK("https://example.test/x")',
+            alt="  +1 fixture",
             review="confirmed_photo",
             photoBounds=[0.25, 0, 0.75, 1],
             reviewNote="@fixture — café",
@@ -352,21 +401,23 @@ class ExportTest(Base):
         row = rows[0]
         self.assertEqual(list(row), list(ps.CSV_COLUMNS))
         self.assertEqual(row["caption"], "'" + item["caption"])
-        self.assertEqual(row["alt"], "'+1 fixture")
+        self.assertEqual(row["alt"], "'  +1 fixture")
         self.assertEqual(row["reviewNote"], "'@fixture — café")
         self.assertEqual(json.loads(row["photoBounds"]), [0.25, 0, 0.75, 1])
         self.assertEqual(row["publicationIds"], "2")
         self.assertEqual(row["publicationNames"], "Fixture Café Weekly")
         self.assertEqual(row["sourceUrl"], "https://example.test/b-crop")
         self.assertEqual(row["citation"], item["citation"])
+        self.assertEqual(row["rightsCitation"], "Fixture Gazette, b-crop, p. 1.")
         self.assertEqual(row["rightsStatus"], "crop_first")
         self.assertIn("full source page is not cleared", row["usage"])
         self.assertEqual((row["width"], row["height"]), ("400", "300"))
 
     def test_protect_cell_prefixes(self):
-        for value in ("=1", "+1", "-1", "@a", "\tx", "\rx"):
+        for value in ("=1", "+1", "-1", "@a", "\tx", "\rx", "\nx", " =1", "  @a",
+                      "\t=1", "\n=HYPERLINK(\"https://example.test\")", " -1"):
             self.assertEqual(ps.protect_cell(value), "'" + value)
-        for value in ("plain", "", 5, "a=b"):
+        for value in ("plain", "", 5, "a=b", " plain", "a\n=b"):
             self.assertEqual(ps.protect_cell(value), value)
 
 

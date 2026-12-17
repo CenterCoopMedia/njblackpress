@@ -36,9 +36,9 @@ RIGHTS_MANIFEST = "data/research/rights/rights-manifest.json"
 PERMITTED_RIGHTS = ("publishable", "publishable_with_credit", "crop_first")
 USAGE = {
     "publishable": "Publishable with the citation.",
-    "publishable_with_credit": "Publishable only with the credit in the citation.",
+    "publishable_with_credit": "Publishable only with the rightsCitation credit.",
     "crop_first": (
-        "Use only this published crop with its citation. "
+        "Use only this published crop with its rightsCitation. "
         "The full source page is not cleared for publication."
     ),
 }
@@ -50,7 +50,8 @@ ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 REQUIRED_ITEM_FIELDS = (
     "id", "image", "sourcePath", "sourceUrl", "citation", "caption", "alt",
-    "publicationIds", "width", "height", "rightsStatus", "review",
+    "publicationIds", "width", "height", "rightsStatus", "rightsCitation",
+    "review",
 )
 OPTIONAL_ITEM_FIELDS = ("photoBounds", "reviewNote")
 TOP_LEVEL_FIELDS = ("schemaVersion", "description", "items")
@@ -61,16 +62,18 @@ MANIFEST_DESCRIPTION = (
     "only an editor's review marks it a photograph. Metadata search only."
 )
 SEARCH_NOTICE = (
-    "Metadata search only: matches citation, caption, alt text, IDs, source "
+    "Metadata search only: matches citations, caption, alt text, IDs, source "
     "URL, review note and publication names. Semantic and visual similarity "
     "are not implemented."
 )
 CSV_COLUMNS = (
     "id", "review", "image", "width", "height", "photoBounds",
     "publicationIds", "publicationNames", "citation", "caption", "alt",
-    "sourceUrl", "sourcePath", "rightsStatus", "usage", "reviewNote",
+    "sourceUrl", "sourcePath", "rightsStatus", "rightsCitation", "usage",
+    "reviewNote",
 )
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+FORMULA_OPERATORS = ("=", "+", "-", "@")
+CONTROL_PREFIXES = ("\t", "\r", "\n")
 
 
 class ToolError(Exception):
@@ -137,7 +140,6 @@ class RepoState:
         clippings = read_json(self.repo / CLIPPINGS)
         publications = read_json(self.repo / PUBLIC_PUBLICATIONS)
         rights = read_json(self.repo / RIGHTS_MANIFEST)
-        self.catalog_path = self.repo / SOURCE_CATALOG
         try:
             self.clippings = list(clippings["clippings"])
             self.public_names = {
@@ -154,20 +156,7 @@ class RepoState:
             }
         except (KeyError, TypeError, AttributeError) as error:
             raise ToolError(f"repository data has an unexpected shape: {error}") from None
-
-    def source_urls(self):
-        """Map normalized keeper localFile -> sorted set of keeper URLs."""
-        catalog = read_json(self.catalog_path)
-        urls = {}
-        try:
-            for publication in catalog["publications"]:
-                for keeper in publication.get("keepers") or []:
-                    local_file = normalize_path(keeper.get("localFile"))
-                    if local_file:
-                        urls.setdefault(local_file, set()).add(keeper.get("url") or "")
-        except (KeyError, TypeError, AttributeError) as error:
-            raise ToolError(f"source catalog has an unexpected shape: {error}") from None
-        return urls
+        self.source_urls = read_source_urls(self.repo / SOURCE_CATALOG)
 
     def stale_reasons(self, item):
         """Why an item is no longer eligible under the current repository."""
@@ -177,17 +166,25 @@ class RepoState:
             reasons.append("no longer in the public clipping index")
         elif normalize_path(current.get("sourcePath")) != item["sourcePath"]:
             reasons.append("clipping index lists a different sourcePath")
-        elif current.get("citation") != item["citation"]:
-            reasons.append("citation changed in the clipping index")
+        else:
+            if current.get("citation") != item["citation"]:
+                reasons.append("citation changed in the clipping index")
+            linked = set(current.get("publicationIds") or [])
+            unlinked = [i for i in item["publicationIds"] if i not in linked]
+            if unlinked:
+                reasons.append(f"publication IDs not linked to this clipping: {unlinked}")
+        if self.source_urls.get(item["sourcePath"]) != {item["sourceUrl"]}:
+            reasons.append("sourceUrl does not match the current source-catalog keeper")
         entry = self.rights.get(item["sourcePath"])
         if entry is None:
             reasons.append("no current rights entry")
         elif entry.get("status") not in PERMITTED_RIGHTS:
             reasons.append(f"rights status is now {entry.get('status')!r}")
-        elif entry.get("status") != item["rightsStatus"]:
-            reasons.append(
-                f"rights status changed to {entry.get('status')!r}; re-seed"
-            )
+        else:
+            if entry.get("status") != item["rightsStatus"]:
+                reasons.append(f"rights status changed to {entry.get('status')!r}; re-seed")
+            if entry.get("citation") != item["rightsCitation"]:
+                reasons.append("rights citation changed in the rights manifest; re-seed")
         hidden = [i for i in item["publicationIds"] if i not in self.public_names]
         if hidden:
             reasons.append(f"publication IDs not public: {hidden}")
@@ -196,11 +193,26 @@ class RepoState:
         return reasons
 
 
+def read_source_urls(path):
+    """Map normalized keeper localFile -> set of keeper URLs."""
+    catalog = read_json(path)
+    urls = {}
+    try:
+        for publication in catalog["publications"]:
+            for keeper in publication.get("keepers") or []:
+                local_file = normalize_path(keeper.get("localFile"))
+                if local_file:
+                    urls.setdefault(local_file, set()).add(keeper.get("url") or "")
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ToolError(f"source catalog has an unexpected shape: {error}") from None
+    return urls
+
+
 # ---------------------------------------------------------------- seed
 
 def seed_manifest(state):
     """Return (manifest, exclusions). Exclusions are (image or path, reason)."""
-    source_urls = state.source_urls()
+    source_urls = state.source_urls
     items, exclusions, ids = [], [], {}
 
     for clipping in state.clippings:
@@ -261,6 +273,7 @@ def seed_manifest(state):
             "width": clipping.get("width"),
             "height": clipping.get("height"),
             "rightsStatus": status,
+            "rightsCitation": entry.get("citation"),
             "review": "unreviewed",
         }
         errors = item_errors(item)
@@ -340,8 +353,9 @@ def item_errors(item):
             if problem:
                 errors.append(f"{field}: {problem}")
     check("sourceUrl", is_http_url, "must be an http(s) URL")
-    check("citation", lambda v: isinstance(v, str) and v.strip(),
-          "must be a non-empty string")
+    for field in ("citation", "rightsCitation"):
+        check(field, lambda v: isinstance(v, str) and v.strip(),
+              "must be a non-empty string")
     for field in ("caption", "alt", "reviewNote"):
         check(field, lambda v: isinstance(v, str), "must be a string")
     check("publicationIds",
@@ -450,7 +464,8 @@ def select_items(items, state, text=None, publication=None, photos_only=False):
         if publication is not None and publication not in item["publicationIds"]:
             continue
         haystack = fold(" ".join([
-            item["id"], item["citation"], item["caption"], item["alt"],
+            item["id"], item["citation"], item["rightsCitation"],
+            item["caption"], item["alt"],
             item["sourceUrl"], item.get("reviewNote", ""),
             *(state.public_names.get(i, "") for i in item["publicationIds"]),
         ]))
@@ -467,6 +482,7 @@ def describe(item, state):
         f"{item['id']}  [{item['review']}]  {item['rightsStatus']}",
         f"  Publications: {names}",
         f"  Citation: {item['citation']}",
+        f"  Rights citation: {item['rightsCitation']}",
         f"  Caption: {item['caption']}",
         f"  Crop: {item['image']} ({item['width']}x{item['height']})",
         f"  Source: {item['sourceUrl']}",
@@ -481,8 +497,15 @@ def describe(item, state):
 # ---------------------------------------------------------------- export
 
 def protect_cell(value):
-    """Stop spreadsheet programs from running a cell as a formula."""
-    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+    """Stop spreadsheet programs from running a cell as a formula.
+
+    Protects a leading tab, CR or LF, and a formula operator as the first
+    non-whitespace character.
+    """
+    if isinstance(value, str) and (
+        value.startswith(CONTROL_PREFIXES)
+        or value.lstrip().startswith(FORMULA_OPERATORS)
+    ):
         return "'" + value
     return value
 
@@ -506,6 +529,7 @@ def csv_row(item, state):
         "sourceUrl": item["sourceUrl"],
         "sourcePath": item["sourcePath"],
         "rightsStatus": item["rightsStatus"],
+        "rightsCitation": item["rightsCitation"],
         "usage": USAGE[item["rightsStatus"]],
         "reviewNote": item.get("reviewNote", ""),
     }
